@@ -312,7 +312,7 @@ function handleGatewayHello(helloData) {
         op: 2,
         d: {
             token: TOKEN,
-            intents: 33281, // GUILDS(1) + GUILD_MEMBERS(2) + GUILD_MESSAGES(512) + MESSAGE_CONTENT(32768) = 33283 -> we need 33281 for GUILDS+GUILD_MESSAGES+MESSAGE_CONTENT
+            intents: 513, // GUILDS(1) + GUILD_MESSAGES(512)
             properties: { os: "linux", browser: "baan-hub-bot", device: "baan-hub-bot" }
         }
     }));
