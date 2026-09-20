@@ -12,7 +12,8 @@ if (typeof globalThis.WebSocket !== 'undefined') {
     }
 }
 
-const TOKEN = process.env.BAAN_BOT_TOKEN;
+const rawToken = process.env.BAAN_BOT_TOKEN || "";
+const TOKEN = String(rawToken).trim().replace(/[\r\n]/g, '').replace(/^["']|["']$/g, '').replace(/^Bot\s+/i, '');
 const GUILD_ID = process.env.GUILD_ID || "1541653103982419988";
 const HONEY_CHANNEL_ID = process.env.HONEY_CHANNEL_ID || "1544393321420558489";
 const WELCOME_CHANNEL_ID = process.env.WELCOME_CHANNEL_ID || "1544393317179981854";
