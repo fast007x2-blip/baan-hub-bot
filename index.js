@@ -1,4 +1,4 @@
-// Baan Hub Discord Bot - 24/7 Member Counter, Welcome System & Honeypot Ban Logs
+// Baan Hub Discord Bot - 24/7 Member Counter, Welcome, Honeypot, Booster System
 const http = require('http');
 
 let WSClient;
@@ -7,8 +7,8 @@ if (typeof globalThis.WebSocket !== 'undefined') {
 } else {
     try {
         WSClient = require('ws');
-    } catch (e) {
-        console.error('[FATAL] WebSocket library not found:', e.message);
+    } catch (wsLoadError) {
+        console.error('[FATAL] WebSocket library not found:', wsLoadError.message);
     }
 }
 
@@ -20,6 +20,8 @@ const BAN_LOGS_CHANNEL_ID = process.env.BAN_LOGS_CHANNEL_ID || "1549553360099737
 const NEW_GAME_CHANNEL_ID = process.env.NEW_GAME_CHANNEL_ID || "1545031053742448700";
 const ONLINE_ID = process.env.ONLINE_CHANNEL_ID || "1544396402958925937";
 const HUMANS_ID = process.env.HUMANS_CHANNEL_ID || "1544396405257412659";
+const BOOSTS_ID = process.env.BOOSTS_CHANNEL_ID || "1551327027339075656";
+const BOOSTER_LOUNGE_ID = process.env.BOOSTER_LOUNGE_ID || "1551327029008273608";
 const PORT = process.env.PORT || 3000;
 
 if (!TOKEN) {
@@ -28,12 +30,9 @@ if (!TOKEN) {
 }
 
 let botUserId = null;
-let botUsername = null;
-let gatewayStatus = 'disconnected';
-let lastGatewayError = null;
 let heartbeatTimer = null;
 let lastSequence = null;
-let ws = null;
+let gatewaySocket = null;
 let lastUpdate = 0;
 let lastMemberCount = 0;
 
@@ -42,15 +41,42 @@ function fmt(n) {
     return String(n);
 }
 
-// 1. Health-Check Web Server (keeps free cloud hosting awake)
-const server = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
+// 1. Health-Check Web Server & Booster Verification API
+const server = http.createServer(async (request, response) => {
+    const requestUrl = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+
+    if (requestUrl.pathname === '/api/check-booster') {
+        const discordId = requestUrl.searchParams.get('id');
+        if (!discordId) {
+            response.writeHead(400, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ error: 'Missing id query parameter' }));
+        }
+        try {
+            const memberResponse = await fetch(`https://discord.com/api/v10/guilds/${GUILD_ID}/members/${discordId}`, {
+                headers: { Authorization: `Bot ${TOKEN}` }
+            });
+            if (!memberResponse.ok) {
+                response.writeHead(404, { 'Content-Type': 'application/json' });
+                return response.end(JSON.stringify({ isBooster: false, error: 'Member not found' }));
+            }
+            const memberData = await memberResponse.json();
+            const isBooster = memberData.premium_since !== null;
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({
+                isBooster,
+                premiumSince: memberData.premium_since,
+                username: memberData.user?.username
+            }));
+        } catch (fetchError) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ error: fetchError.message }));
+        }
+    }
+
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({
         status: 'online',
         botConnected: botUserId !== null,
-        botUsername: botUsername,
-        gatewayStatus: gatewayStatus,
-        lastGatewayError: lastGatewayError,
         lastUpdate: lastUpdate ? new Date(lastUpdate).toISOString() : 'pending',
         timestamp: new Date().toISOString()
     }));
@@ -60,53 +86,58 @@ server.listen(PORT, () => {
     console.log(`[HTTP] Cloud Health Server running on port ${PORT}`);
 });
 
-// 2. Member Counter Loop (Safe from Discord Rate Limits: 2 renames per 10 mins)
+// 2. Member & Boost Counter Loop
 async function updateMemberCounts() {
     try {
-        const gRes = await fetch(`https://discord.com/api/v10/guilds/${GUILD_ID}?with_counts=true`, {
+        const guildResponse = await fetch(`https://discord.com/api/v10/guilds/${GUILD_ID}?with_counts=true`, {
             headers: { Authorization: `Bot ${TOKEN}` }
         });
-        if (!gRes.ok) {
-            console.log("[Counter] Guild fetch failed:", gRes.status);
+        if (!guildResponse.ok) {
+            console.log("[Counter] Guild fetch failed:", guildResponse.status);
             return;
         }
-        const g = await gRes.json();
-        const online = g.approximate_presence_count ?? g.approximate_member_count ?? 0;
-        const humans = g.approximate_member_count ?? 0;
+        const guildData = await guildResponse.json();
+        const online = guildData.approximate_presence_count ?? guildData.approximate_member_count ?? 0;
+        const humans = guildData.approximate_member_count ?? 0;
+        const boosts = guildData.premium_subscription_count ?? 0;
         lastMemberCount = humans;
-        const onlineName = `🔒 Online Members: ${fmt(online)}`;
-        const humansName = `🔒 Humans: ${fmt(humans)}`;
 
-        for (const [id, name] of [[ONLINE_ID, onlineName], [HUMANS_ID, humansName]]) {
-            const r = await fetch(`https://discord.com/api/v10/channels/${id}`, {
+        const channelUpdates = [
+            [ONLINE_ID, `🔒 Online Members: ${fmt(online)}`],
+            [HUMANS_ID, `🔒 Humans: ${fmt(humans)}`],
+            [BOOSTS_ID, `🔒 Boosts: ${fmt(boosts)}`]
+        ];
+
+        for (const [channelId, channelName] of channelUpdates) {
+            const patchResponse = await fetch(`https://discord.com/api/v10/channels/${channelId}`, {
                 method: 'PATCH',
                 headers: {
                     Authorization: `Bot ${TOKEN}`,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ name })
+                body: JSON.stringify({ name: channelName })
             });
-            if (r.ok) {
-                console.log(`[Counter] Successfully updated: ${name}`);
+            if (patchResponse.ok) {
+                console.log(`[Counter] Updated: ${channelName}`);
             } else {
-                console.log(`[Counter] Patch status for ${id}: ${r.status}`);
+                console.log(`[Counter] Patch failed for ${channelId}: ${patchResponse.status}`);
             }
-            await new Promise(res => setTimeout(res, 2000));
+            await new Promise(resolveTimeout => setTimeout(resolveTimeout, 2000));
         }
         lastUpdate = Date.now();
-    } catch (e) {
-        console.error("[Counter] Error updating counts:", e.message);
+    } catch (counterError) {
+        console.error("[Counter] Error:", counterError.message);
     }
 }
 
-// 3. Welcome Message System (#🔑·welcome)
+// 3. Welcome Message System
 const welcomedUsers = new Set();
 
 async function sendWelcomeMessage(user) {
     if (!user || user.bot) return;
     if (welcomedUsers.has(user.id)) return;
     welcomedUsers.add(user.id);
-    setTimeout(() => welcomedUsers.delete(user.id), 60000); // 1-minute deduplication
+    setTimeout(() => welcomedUsers.delete(user.id), 60000);
 
     console.log(`[Welcome] Sending welcome card for: ${user.username} (${user.id})`);
 
@@ -124,77 +155,85 @@ async function sendWelcomeMessage(user) {
         timestamp: new Date().toISOString()
     };
 
-    const components = [
-        {
-            type: 1,
-            components: [
-                {
-                    type: 2,
-                    style: 5,
-                    label: '🏀 รับสคริปต์ฟรี (Get Scripts)',
-                    url: `https://discord.com/channels/${GUILD_ID}/${NEW_GAME_CHANNEL_ID}`
-                },
-                {
-                    type: 2,
-                    style: 5,
-                    label: '⭐ GitHub Repository',
-                    url: 'https://github.com/fast007x2-blip/baan-hub'
-                }
-            ]
-        }
-    ];
+    const components = [{
+        type: 1,
+        components: [
+            { type: 2, style: 5, label: '🏀 รับสคริปต์ฟรี (Get Scripts)', url: `https://discord.com/channels/${GUILD_ID}/${NEW_GAME_CHANNEL_ID}` },
+            { type: 2, style: 5, label: '⭐ GitHub Repository', url: 'https://github.com/fast007x2-blip/baan-hub' }
+        ]
+    }];
 
     try {
-        const res = await fetch(`https://discord.com/api/v10/channels/${WELCOME_CHANNEL_ID}/messages`, {
+        const welcomeResponse = await fetch(`https://discord.com/api/v10/channels/${WELCOME_CHANNEL_ID}/messages`, {
             method: 'POST',
-            headers: {
-                Authorization: `Bot ${TOKEN}`,
-                'Content-Type': 'application/json'
-            },
+            headers: { Authorization: `Bot ${TOKEN}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 content: `👋 ยินดีต้อนรับ <@${user.id}> เข้าสู่ **Baan Hub**!`,
                 embeds: [embed],
-                components: components
+                components
             })
         });
-        if (res.ok) {
-            console.log(`✅ Welcome card sent for ${user.username}`);
-        } else {
-            console.log(`❌ Failed to send welcome card: ${res.status}`);
-        }
-    } catch (e) {
-        console.error("Error sending welcome message:", e.message);
+        console.log(welcomeResponse.ok ? `✅ Welcome card sent for ${user.username}` : `❌ Welcome failed: ${welcomeResponse.status}`);
+    } catch (welcomeError) {
+        console.error("Welcome error:", welcomeError.message);
     }
 }
 
-// 4. Honeypot Action & Ban Log System (#🔨·ban-logs)
-async function handleHoneypot(msg) {
-    const author = msg.author;
-    if (!author || author.id === botUserId || author.bot) return;
+// 3.5. Booster Announcement System
+const announcedBoosts = new Set();
 
-    console.log(`\n🚨 [HONEYPOT TRIGGERED] User: ${author.username}#${author.discriminator || '0'} (${author.id})`);
-    console.log(`Message ID: ${msg.id} | Content: ${msg.content || "[Embeds/Attachments]"}`);
+async function sendBoostAnnouncement(user) {
+    if (!user || announcedBoosts.has(user.id)) return;
+    announcedBoosts.add(user.id);
+    setTimeout(() => announcedBoosts.delete(user.id), 600000);
 
-    const spamContent = msg.content || (msg.attachments && msg.attachments.length > 0 ? "[File/Image Attachment]" : "[Embed/Empty Content]");
+    console.log(`[Boost] New server boost by: ${user.username} (${user.id})`);
 
-    // Step A: Delete message immediately
+    const avatarUrl = user.avatar
+        ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=256`
+        : 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png';
+
+    const embed = {
+        title: '💎 SERVER BOOSTER! มีผู้สนับสนุนเซิร์ฟเวอร์ใหม่',
+        description: `ขอขอบคุณ <@${user.id}> ที่ช่วย Boost ให้กับ **Baan Hub** 🏠✨\n\n⭐ **สิทธิพิเศษสำหรับ Booster**:\n• รับสิทธิ์เข้าถึงสคริปต์ VIP พิเศษเฉพาะผู้บูสต์\n• รับยศ Server Booster สีนีออนสุดเท่\n• ส่งลิงก์สคริปต์ลับสำหรับ Booster ให้ทันที!`,
+        color: 16007918,
+        thumbnail: { url: avatarUrl },
+        image: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-cover.png' },
+        footer: { text: 'Baan Hub • Exclusive Booster Club' },
+        timestamp: new Date().toISOString()
+    };
+
     try {
-        const delRes = await fetch(`https://discord.com/api/v10/channels/${msg.channel_id}/messages/${msg.id}`, {
-            method: 'DELETE',
-            headers: {
-                Authorization: `Bot ${TOKEN}`,
-                'X-Audit-Log-Reason': 'Baan Hub Honeypot: Sent message in #honey'
-            }
+        await fetch(`https://discord.com/api/v10/channels/${BOOSTER_LOUNGE_ID}/messages`, {
+            method: 'POST',
+            headers: { Authorization: `Bot ${TOKEN}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                content: `🎉 ขอขอบคุณ <@${user.id}> ผู้สนับสนุน Server Booster รายล่าสุด! 💎`,
+                embeds: [embed]
+            })
         });
-        if (delRes.ok) console.log(`✅ Deleted spam message: ${msg.id}`);
-    } catch (e) {
-        console.error("Error deleting message:", e.message);
+        console.log(`✅ Boost announcement sent for ${user.username}`);
+    } catch (boostError) {
+        console.error("Boost announcement error:", boostError.message);
     }
+}
 
-    // Step B: Ban user and purge last 7 days of messages
-    let banSuccess = false;
+// 4. Honeypot Ban System
+async function deleteSpamMessage(channelId, messageId) {
     try {
-        const banRes = await fetch(`https://discord.com/api/v10/guilds/${msg.guild_id}/bans/${author.id}`, {
+        const delResponse = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages/${messageId}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bot ${TOKEN}`, 'X-Audit-Log-Reason': 'Baan Hub Honeypot: Sent message in #honey' }
+        });
+        if (delResponse.ok) console.log(`✅ Deleted spam message: ${messageId}`);
+    } catch (delError) {
+        console.error("Delete error:", delError.message);
+    }
+}
+
+async function banSpammer(guildId, authorId) {
+    try {
+        const banResponse = await fetch(`https://discord.com/api/v10/guilds/${guildId}/bans/${authorId}`, {
             method: 'PUT',
             headers: {
                 Authorization: `Bot ${TOKEN}`,
@@ -203,128 +242,137 @@ async function handleHoneypot(msg) {
             },
             body: JSON.stringify({ delete_message_seconds: 604800 })
         });
-        if (banRes.ok) {
-            console.log(`🔨 BANNED spammer: ${author.username} (${author.id})`);
-            banSuccess = true;
-        } else {
-            console.log(`❌ Failed to ban user: ${banRes.status}`);
+        if (banResponse.ok) {
+            console.log(`🔨 BANNED spammer: ${authorId}`);
+            return true;
         }
-    } catch (e) {
-        console.error("Error banning user:", e.message);
-    }
-
-    // Step C: Send Ban Log to #🔨·ban-logs
-    try {
-        const banLogEmbed = {
-            title: '🚨 Honeypot Trap: Spammer Banned!',
-            description: `ตรวจพบและจัดการแบนผู้ใช้ที่ส่งข้อความในห้อง <#${HONEY_CHANNEL_ID}> เรียบร้อยแล้ว`,
-            color: 15548997, // Red
-            thumbnail: {
-                url: author.avatar
-                    ? `https://cdn.discordapp.com/avatars/${author.id}/${author.avatar}.png?size=128`
-                    : 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png'
-            },
-            fields: [
-                { name: '👤 ผู้ใช้ (User)', value: `<@${author.id}> (\`${author.username}#${author.discriminator || '0'}\`)`, inline: true },
-                { name: '🆔 User ID', value: `\`${author.id}\``, inline: true },
-                { name: '🔨 สถานะการแบน', value: banSuccess ? '✅ สำเร็จ (Purged 7 Days)' : '⚠️ ข้อผิดพลาดในการแบน', inline: true },
-                { name: '💬 ข้อความที่สแปม', value: '```\n' + spamContent.substring(0, 950) + '\n```', inline: false }
-            ],
-            footer: { text: 'Baan Hub Anti-Spam Security System' },
-            timestamp: new Date().toISOString()
-        };
-
-        await fetch(`https://discord.com/api/v10/channels/${BAN_LOGS_CHANNEL_ID}/messages`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bot ${TOKEN}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ embeds: [banLogEmbed] })
-        });
-        console.log(`📋 Log sent to #🔨·ban-logs`);
-    } catch (e) {
-        console.error("Error logging to ban-logs channel:", e.message);
+        console.log(`❌ Ban failed: ${banResponse.status}`);
+        return false;
+    } catch (banError) {
+        console.error("Ban error:", banError.message);
+        return false;
     }
 }
 
-// 5. Discord Gateway WebSocket Connection
-function connectGateway() {
-    console.log("[Gateway] Connecting to Discord Gateway...");
-    ws = new WSClient("wss://gateway.discord.gg/?v=10&encoding=json");
-
-    ws.onopen = () => {
-        console.log("[Gateway] WebSocket connected.");
+async function sendBanLog(author, spamContent, banSuccess) {
+    const banLogEmbed = {
+        title: '🚨 Honeypot Trap: Spammer Banned!',
+        description: `ตรวจพบและจัดการแบนผู้ใช้ที่ส่งข้อความในห้อง <#${HONEY_CHANNEL_ID}> เรียบร้อยแล้ว`,
+        color: 15548997,
+        thumbnail: {
+            url: author.avatar
+                ? `https://cdn.discordapp.com/avatars/${author.id}/${author.avatar}.png?size=128`
+                : 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png'
+        },
+        fields: [
+            { name: '👤 ผู้ใช้ (User)', value: `<@${author.id}> (\`${author.username}#${author.discriminator || '0'}\`)`, inline: true },
+            { name: '🆔 User ID', value: `\`${author.id}\``, inline: true },
+            { name: '🔨 สถานะการแบน', value: banSuccess ? '✅ สำเร็จ (Purged 7 Days)' : '⚠️ ข้อผิดพลาด', inline: true },
+            { name: '💬 ข้อความที่สแปม', value: '```\n' + spamContent.substring(0, 950) + '\n```', inline: false }
+        ],
+        footer: { text: 'Baan Hub Anti-Spam Security System' },
+        timestamp: new Date().toISOString()
     };
 
-    ws.onmessage = (event) => {
+    try {
+        await fetch(`https://discord.com/api/v10/channels/${BAN_LOGS_CHANNEL_ID}/messages`, {
+            method: 'POST',
+            headers: { Authorization: `Bot ${TOKEN}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ embeds: [banLogEmbed] })
+        });
+        console.log(`📋 Log sent to #ban-logs`);
+    } catch (logError) {
+        console.error("Ban log error:", logError.message);
+    }
+}
+
+async function handleHoneypot(msg) {
+    const author = msg.author;
+    if (!author || author.id === botUserId || author.bot) return;
+
+    console.log(`\n🚨 [HONEYPOT] User: ${author.username} (${author.id})`);
+    const spamContent = msg.content || (msg.attachments?.length > 0 ? "[File/Image]" : "[Embed/Empty]");
+
+    await deleteSpamMessage(msg.channel_id, msg.id);
+    const banSuccess = await banSpammer(msg.guild_id, author.id);
+    await sendBanLog(author, spamContent, banSuccess);
+}
+
+// 5. Discord Gateway WebSocket
+function handleGatewayHello(helloData) {
+    const interval = helloData.heartbeat_interval;
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+        if (gatewaySocket && gatewaySocket.readyState === 1) {
+            gatewaySocket.send(JSON.stringify({ op: 1, d: lastSequence }));
+        }
+    }, interval);
+
+    gatewaySocket.send(JSON.stringify({
+        op: 2,
+        d: {
+            token: TOKEN,
+            intents: 33281, // GUILDS(1) + GUILD_MEMBERS(2) + GUILD_MESSAGES(512) + MESSAGE_CONTENT(32768) = 33283 -> we need 33281 for GUILDS+GUILD_MESSAGES+MESSAGE_CONTENT
+            properties: { os: "linux", browser: "baan-hub-bot", device: "baan-hub-bot" }
+        }
+    }));
+}
+
+function handleGatewayDispatch(eventName, eventData) {
+    if (eventName === "READY") {
+        botUserId = eventData.user.id;
+        console.log(`========================================`);
+        console.log(`🤖 Baan Hub Bot ONLINE: ${eventData.user.username} (${botUserId})`);
+        console.log(`🍯 Honeypot: ${HONEY_CHANNEL_ID}`);
+        console.log(`🎉 Welcome: ${WELCOME_CHANNEL_ID}`);
+        console.log(`🔨 Ban logs: ${BAN_LOGS_CHANNEL_ID}`);
+        console.log(`💎 Booster lounge: ${BOOSTER_LOUNGE_ID}`);
+        console.log(`========================================`);
+        return;
+    }
+
+    if (eventName === "MESSAGE_CREATE") {
+        if (eventData.channel_id === HONEY_CHANNEL_ID) {
+            handleHoneypot(eventData);
+        } else if (eventData.channel_id === WELCOME_CHANNEL_ID && eventData.type === 7) {
+            sendWelcomeMessage(eventData.author);
+        } else if (eventData.type >= 8 && eventData.type <= 11) {
+            sendBoostAnnouncement(eventData.author);
+        }
+        return;
+    }
+
+    if (eventName === "GUILD_MEMBER_ADD") {
+        sendWelcomeMessage(eventData.user);
+    }
+}
+
+function connectGateway() {
+    console.log("[Gateway] Connecting...");
+    gatewaySocket = new WSClient("wss://gateway.discord.gg/?v=10&encoding=json");
+
+    gatewaySocket.onopen = () => console.log("[Gateway] Connected.");
+
+    gatewaySocket.onmessage = (event) => {
         try {
             const payload = JSON.parse(event.data);
-            const { op, d, s, t } = payload;
-            if (s !== null) lastSequence = s;
+            if (payload.s !== null) lastSequence = payload.s;
 
-            if (op === 10) {
-                const interval = d.heartbeat_interval;
-                if (heartbeatTimer) clearInterval(heartbeatTimer);
-                heartbeatTimer = setInterval(() => {
-                    if (ws && ws.readyState === WebSocket.OPEN) {
-                        ws.send(JSON.stringify({ op: 1, d: lastSequence }));
-                    }
-                }, interval);
-
-                ws.send(JSON.stringify({
-                    op: 2,
-                    d: {
-                        token: TOKEN,
-                        intents: 513,
-                        properties: {
-                            os: "linux",
-                            browser: "baan-hub-bot",
-                            device: "baan-hub-bot"
-                        }
-                    }
-                }));
-            }
-
-            if (op === 0) {
-                if (t === "READY") {
-                    botUserId = d.user.id;
-                    botUsername = d.user.username;
-                    gatewayStatus = 'connected';
-                    lastGatewayError = null;
-                    console.log(`========================================`);
-                    console.log(`🤖 Baan Hub Bot is ONLINE! Logged in as: ${d.user.username}#${d.user.discriminator || '0'} (${botUserId})`);
-                    console.log(`🍯 Honeypot active on: ${HONEY_CHANNEL_ID}`);
-                    console.log(`🎉 Welcome active on: ${WELCOME_CHANNEL_ID}`);
-                    console.log(`🔨 Ban logs active on: ${BAN_LOGS_CHANNEL_ID}`);
-                    console.log(`========================================`);
-                } else if (t === "MESSAGE_CREATE") {
-                    if (d.channel_id === HONEY_CHANNEL_ID) {
-                        handleHoneypot(d);
-                    } else if (d.channel_id === WELCOME_CHANNEL_ID && d.type === 7) {
-                        // Discord system join message in welcome channel
-                        sendWelcomeMessage(d.author);
-                    }
-                } else if (t === "GUILD_MEMBER_ADD") {
-                    sendWelcomeMessage(d.user);
-                }
-            }
-        } catch (e) {
-            console.error("[Gateway] Message parse error:", e);
-            lastGatewayError = e.message;
+            if (payload.op === 10) handleGatewayHello(payload.d);
+            if (payload.op === 0) handleGatewayDispatch(payload.t, payload.d);
+        } catch (parseError) {
+            console.error("[Gateway] Parse error:", parseError);
         }
     };
 
-    ws.onclose = (e) => {
-        console.log(`[Gateway] Disconnected (code: ${e.code}, reason: ${e.reason}). Reconnecting in 5s...`);
+    gatewaySocket.onclose = (closeEvent) => {
+        console.log(`[Gateway] Closed (${closeEvent.code}). Reconnecting in 5s...`);
         if (heartbeatTimer) clearInterval(heartbeatTimer);
         setTimeout(connectGateway, 5000);
     };
 
-    ws.onerror = (err) => {
-        console.error("[Gateway] WebSocket error:", err.message || err);
-        lastGatewayError = String(err.message || err);
-        gatewayStatus = 'error';
+    gatewaySocket.onerror = (socketError) => {
+        console.error("[Gateway] Error:", socketError.message || socketError);
     };
 }
 
