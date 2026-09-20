@@ -35,6 +35,9 @@ let lastSequence = null;
 let gatewaySocket = null;
 let lastUpdate = 0;
 let lastMemberCount = 0;
+let gatewayState = 'init';
+let lastGatewayCloseCode = null;
+let lastGatewayErrorMsg = null;
 
 function fmt(n) {
     if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 1 : 2).replace(/\.0+$/, '') + 'K';
@@ -77,6 +80,11 @@ const server = http.createServer(async (request, response) => {
     response.end(JSON.stringify({
         status: 'online',
         botConnected: botUserId !== null,
+        botUser: botUserId,
+        gatewayState,
+        lastGatewayCloseCode,
+        lastGatewayErrorMsg,
+        nodeVersion: process.version,
         lastUpdate: lastUpdate ? new Date(lastUpdate).toISOString() : 'pending',
         timestamp: new Date().toISOString()
     }));
@@ -299,14 +307,15 @@ async function handleHoneypot(msg) {
 }
 
 // 5. Discord Gateway WebSocket
-function handleGatewayHello(helloData) {
-    const interval = helloData.heartbeat_interval;
+function handleGatewayHello(helloDetails) {
+    gatewayState = 'hello_received';
+    const heartbeatInterval = helloDetails.heartbeat_interval;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
-        if (gatewaySocket && gatewaySocket.readyState === 1) {
+        if (gatewaySocket && (gatewaySocket.readyState === 1 || gatewaySocket.readyState === 'OPEN')) {
             gatewaySocket.send(JSON.stringify({ op: 1, d: lastSequence }));
         }
-    }, interval);
+    }, heartbeatInterval);
 
     gatewaySocket.send(JSON.stringify({
         op: 2,
@@ -318,11 +327,12 @@ function handleGatewayHello(helloData) {
     }));
 }
 
-function handleGatewayDispatch(eventName, eventData) {
+function handleGatewayDispatch(eventName, eventDetails) {
     if (eventName === "READY") {
-        botUserId = eventData.user.id;
+        botUserId = eventDetails.user.id;
+        gatewayState = 'ready';
         console.log(`========================================`);
-        console.log(`🤖 Baan Hub Bot ONLINE: ${eventData.user.username} (${botUserId})`);
+        console.log(`🤖 Baan Hub Bot ONLINE: ${eventDetails.user.username} (${botUserId})`);
         console.log(`🍯 Honeypot: ${HONEY_CHANNEL_ID}`);
         console.log(`🎉 Welcome: ${WELCOME_CHANNEL_ID}`);
         console.log(`🔨 Ban logs: ${BAN_LOGS_CHANNEL_ID}`);
@@ -332,48 +342,91 @@ function handleGatewayDispatch(eventName, eventData) {
     }
 
     if (eventName === "MESSAGE_CREATE") {
-        if (eventData.channel_id === HONEY_CHANNEL_ID) {
-            handleHoneypot(eventData);
-        } else if (eventData.channel_id === WELCOME_CHANNEL_ID && eventData.type === 7) {
-            sendWelcomeMessage(eventData.author);
-        } else if (eventData.type >= 8 && eventData.type <= 11) {
-            sendBoostAnnouncement(eventData.author);
+        if (eventDetails.channel_id === HONEY_CHANNEL_ID) {
+            handleHoneypot(eventDetails);
+        } else if (eventDetails.channel_id === WELCOME_CHANNEL_ID && eventDetails.type === 7) {
+            sendWelcomeMessage(eventDetails.author);
+        } else if (eventDetails.type >= 8 && eventDetails.type <= 11) {
+            sendBoostAnnouncement(eventDetails.author);
         }
         return;
     }
 
     if (eventName === "GUILD_MEMBER_ADD") {
-        sendWelcomeMessage(eventData.user);
+        sendWelcomeMessage(eventDetails.user);
     }
 }
 
+function decodeIncomingPacket(packetBytes) {
+    if (typeof packetBytes === 'string') {
+        return JSON.parse(packetBytes);
+    }
+    const decodedText = Buffer.isBuffer(packetBytes)
+        ? packetBytes.toString('utf-8')
+        : Buffer.from(packetBytes).toString('utf-8');
+    return JSON.parse(decodedText);
+}
+
+function processGatewayPacket(rawMessage) {
+    try {
+        const packet = decodeIncomingPacket(rawMessage);
+        if (packet.s !== null) lastSequence = packet.s;
+
+        if (packet.op === 10) handleGatewayHello(packet.d);
+        if (packet.op === 0) handleGatewayDispatch(packet.t, packet.d);
+    } catch (parseError) {
+        lastGatewayErrorMsg = parseError.message;
+        console.error("[Gateway] Parse error:", parseError.message);
+    }
+}
+
+function onSocketClosed(closeCode) {
+    gatewayState = `closed_${closeCode}`;
+    lastGatewayCloseCode = closeCode;
+    console.log(`[Gateway] Closed (${closeCode}). Reconnecting in 5s...`);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    setTimeout(connectGateway, 5000);
+}
+
+function onSocketError(socketError) {
+    gatewayState = 'error';
+    lastGatewayErrorMsg = socketError.message || String(socketError);
+    console.error("[Gateway] Socket error:", lastGatewayErrorMsg);
+}
+
+function bindSocketListeners(socketInstance) {
+    if (typeof socketInstance.on === 'function') {
+        socketInstance.on('open', () => {
+            gatewayState = 'connected_socket';
+            console.log("[Gateway] Socket open via EventEmitter.");
+        });
+        socketInstance.on('message', (packetBytes) => processGatewayPacket(packetBytes));
+        socketInstance.on('close', (closeCode) => onSocketClosed(closeCode));
+        socketInstance.on('error', (socketError) => onSocketError(socketError));
+        return;
+    }
+
+    socketInstance.onopen = () => {
+        gatewayState = 'connected_socket';
+        console.log("[Gateway] Socket open via property.");
+    };
+    socketInstance.onmessage = (messageEvent) => processGatewayPacket(messageEvent.data);
+    socketInstance.onclose = (closeEvent) => onSocketClosed(closeEvent.code);
+    socketInstance.onerror = (socketError) => onSocketError(socketError);
+}
+
 function connectGateway() {
-    console.log("[Gateway] Connecting...");
-    gatewaySocket = new WSClient("wss://gateway.discord.gg/?v=10&encoding=json");
-
-    gatewaySocket.onopen = () => console.log("[Gateway] Connected.");
-
-    gatewaySocket.onmessage = (event) => {
-        try {
-            const payload = JSON.parse(event.data);
-            if (payload.s !== null) lastSequence = payload.s;
-
-            if (payload.op === 10) handleGatewayHello(payload.d);
-            if (payload.op === 0) handleGatewayDispatch(payload.t, payload.d);
-        } catch (parseError) {
-            console.error("[Gateway] Parse error:", parseError);
-        }
-    };
-
-    gatewaySocket.onclose = (closeEvent) => {
-        console.log(`[Gateway] Closed (${closeEvent.code}). Reconnecting in 5s...`);
-        if (heartbeatTimer) clearInterval(heartbeatTimer);
+    console.log("[Gateway] Connecting to Discord Gateway...");
+    gatewayState = 'connecting';
+    try {
+        gatewaySocket = new WSClient("wss://gateway.discord.gg/?v=10&encoding=json");
+        bindSocketListeners(gatewaySocket);
+    } catch (createError) {
+        gatewayState = 'instantiate_error';
+        lastGatewayErrorMsg = createError.message;
+        console.error("[Gateway] Create error:", createError.message);
         setTimeout(connectGateway, 5000);
-    };
-
-    gatewaySocket.onerror = (socketError) => {
-        console.error("[Gateway] Error:", socketError.message || socketError);
-    };
+    }
 }
 
 connectGateway();
