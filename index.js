@@ -23,6 +23,8 @@ const ONLINE_ID = process.env.ONLINE_CHANNEL_ID || "1544396402958925937";
 const HUMANS_ID = process.env.HUMANS_CHANNEL_ID || "1544396405257412659";
 const BOOSTS_ID = process.env.BOOSTS_CHANNEL_ID || "1551327027339075656";
 const BOOSTER_LOUNGE_ID = process.env.BOOSTER_LOUNGE_ID || "1551327029008273608";
+const CHANGELOG_CHANNEL_ID = process.env.CHANGELOG_CHANNEL_ID || "1544393338122141746";
+const KEY_LOGS_CHANNEL_ID = process.env.KEY_LOGS_CHANNEL_ID || "1551366828087975998";
 const PORT = process.env.PORT || 3000;
 
 if (!TOKEN) {
@@ -43,6 +45,80 @@ let lastGatewayErrorMsg = null;
 function fmt(n) {
     if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 1 : 2).replace(/\.0+$/, '') + 'K';
     return String(n);
+}
+
+async function purgeKeyLogsAnnouncement() {
+    try {
+        const fetchEndpoint = `https://discord.com/api/v10/channels/${KEY_LOGS_CHANNEL_ID}/messages?limit=25`;
+        const listResponse = await fetch(fetchEndpoint, {
+            headers: { Authorization: `Bot ${TOKEN}` }
+        });
+        if (!listResponse.ok) return { success: false, status: listResponse.status };
+        const messageList = await listResponse.json();
+        const removedIdentifiers = [];
+        for (const messageEntry of messageList) {
+            const hasUpdateMarker = (messageEntry.content && messageEntry.content.includes("@here")) ||
+                (messageEntry.embeds && messageEntry.embeds.some(emb => emb.title && emb.title.includes("100 Days At Sea")));
+            if (hasUpdateMarker) {
+                const deleteResponse = await fetch(`https://discord.com/api/v10/channels/${KEY_LOGS_CHANNEL_ID}/messages/${messageEntry.id}`, {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bot ${TOKEN}` }
+                });
+                if (deleteResponse.ok || deleteResponse.status === 204) {
+                    removedIdentifiers.push(messageEntry.id);
+                }
+            }
+        }
+        return { success: true, count: removedIdentifiers.length, removedIdentifiers };
+    } catch (purgeError) {
+        return { success: false, errorMessage: purgeError.message };
+    }
+}
+
+async function postChangelogAnnouncement(destinationChannel = CHANGELOG_CHANNEL_ID) {
+    const announcementBody = {
+        content: "@here",
+        embeds: [{
+            title: "Update - 100 Days At Sea (Speed & Rate Fix)",
+            description: "Changelog & Improvements\n[+] Adjusted Pearl Purchase Target to 999 Doubloons (Game Rate Fix)\n[+] Instant Remote Pearl Buy (No need to wait for Merchant Boat to spawn)\n[+] Added Smart Chest Tier Priority (Opens Treasure, Limited & Pirate Chests first)\n[+] Massively Boosted Farming Speed (Reduced delays down to 0.04s)\n[+] Increased Chest Gathering Batch to 25\n[+] 24/7 Fast Farming Loop (Bypasses Night/Raid interruptions for max speed)",
+            color: 3447003,
+            image: {
+                url: "https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/100-days-at-sea-cover.png"
+            },
+            footer: {
+                text: "Baan Hub • 100 Days At Sea • Prefix: $"
+            }
+        }],
+        components: [{
+            type: 1,
+            components: [
+                {
+                    type: 2,
+                    style: 5,
+                    label: "Get Script",
+                    url: "https://baanhub-auth.forgepanel-fast007x2.workers.dev/get-key?service=100-days-at-sea"
+                },
+                {
+                    type: 2,
+                    style: 5,
+                    label: "Website",
+                    url: "https://baanhub-auth.forgepanel-fast007x2.workers.dev/"
+                }
+            ]
+        }]
+    };
+
+    const broadcastResponse = await fetch(`https://discord.com/api/v10/channels/${destinationChannel}/messages`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bot ${TOKEN}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(announcementBody)
+    });
+
+    const parsedJson = await broadcastResponse.json();
+    return { ok: broadcastResponse.ok, status: broadcastResponse.status, parsedJson };
 }
 
 // 1. Health-Check Web Server & Booster Verification API
@@ -75,6 +151,17 @@ const server = http.createServer(async (request, response) => {
             response.writeHead(500, { 'Content-Type': 'application/json' });
             return response.end(JSON.stringify({ error: fetchError.message }));
         }
+    }
+
+    if (requestUrl.pathname === '/api/sync-changelog') {
+        const purgeReport = await purgeKeyLogsAnnouncement();
+        const postReport = await postChangelogAnnouncement(CHANGELOG_CHANNEL_ID);
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        return response.end(JSON.stringify({
+            status: 'ok',
+            purgedFromKeyLogs: purgeReport,
+            postedToChangelogs: postReport
+        }));
     }
 
     response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -328,7 +415,7 @@ function handleGatewayHello(helloDetails) {
     }));
 }
 
-function handleGatewayDispatch(eventName, eventDetails) {
+async function handleGatewayDispatch(eventName, eventDetails) {
     if (eventName === "READY") {
         botUserId = eventDetails.user.id;
         gatewayState = 'ready';
@@ -343,6 +430,20 @@ function handleGatewayDispatch(eventName, eventDetails) {
     }
 
     if (eventName === "MESSAGE_CREATE") {
+        const incomingText = (eventDetails.content || "").trim();
+        if (incomingText.startsWith("$")) {
+            const commandTokens = incomingText.slice(1).trim().split(/\s+/);
+            const primaryCommand = commandTokens[0].toLowerCase();
+            if (primaryCommand === "update" || primaryCommand === "changelog") {
+                await postChangelogAnnouncement(CHANGELOG_CHANNEL_ID);
+                return;
+            }
+            if (primaryCommand === "cleankeylogs") {
+                await purgeKeyLogsAnnouncement();
+                return;
+            }
+        }
+
         if (eventDetails.channel_id === HONEY_CHANNEL_ID) {
             handleHoneypot(eventDetails);
         } else if (eventDetails.channel_id === WELCOME_CHANNEL_ID && eventDetails.type === 7) {
