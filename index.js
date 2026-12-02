@@ -5,8 +5,10 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const crypto = require('crypto');
+const { ensureObfuscatorReady } = require('./setup-obfuscator');
 
 const OBF_SECRET = (process.env.OBF_SECRET || "BaanHubAdmin2026!Secure").trim();
+ensureObfuscatorReady().catch(e => console.warn('[Setup] Init warning:', e.message));
 
 function resolveBinary(localRelPath, fallbackCmd) {
     const full = path.join(__dirname, localRelPath);
@@ -23,6 +25,7 @@ function runExecFile(bin, args, opts = {}) {
 }
 
 async function obfuscateLuauCode(sourceCode) {
+    await ensureObfuscatorReady();
     const startMs = Date.now();
     const jobId = crypto.randomBytes(6).toString('hex');
     const tmpDir = os.tmpdir();
