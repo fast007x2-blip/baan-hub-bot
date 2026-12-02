@@ -227,6 +227,64 @@ const server = http.createServer(async (request, response) => {
         }
     }
 
+    if (requestUrl.pathname === '/api/broadcast-new-game' && request.method === 'POST') {
+        const providedSecret = (request.headers['x-obf-secret'] || '').trim();
+        if (!providedSecret || providedSecret !== OBF_SECRET) {
+            response.writeHead(401, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+        }
+        try {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+            const channelId = (parsed.channelId || NEW_GAME_CHANNEL_ID).trim();
+            const payload = parsed.payload;
+            const imageData = parsed.imageData || null;
+            const fileName = parsed.fileName || 'new-game-banner.png';
+
+            let discordReply;
+            if (imageData && imageData.startsWith('data:image/')) {
+                const mimeMatch = imageData.match(/^data:([^;]+);base64,(.+)$/);
+                if (!mimeMatch) {
+                    response.writeHead(400, { 'Content-Type': 'application/json' });
+                    return response.end(JSON.stringify({ success: false, error: 'Invalid image data' }));
+                }
+                const mimeType = mimeMatch[1];
+                const fileBuf = Buffer.from(mimeMatch[2], 'base64');
+                const formData = new FormData();
+                formData.append('payload_json', JSON.stringify(payload));
+                formData.append('files[0]', new Blob([fileBuf], { type: mimeType }), fileName);
+
+                discordReply = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+                    method: 'POST',
+                    headers: { Authorization: `Bot ${TOKEN}` },
+                    body: formData
+                });
+            } else {
+                discordReply = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bot ${TOKEN}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload)
+                });
+            }
+
+            if (!discordReply.ok) {
+                const errTxt = await discordReply.text();
+                response.writeHead(502, { 'Content-Type': 'application/json' });
+                return response.end(JSON.stringify({ success: false, error: `Discord HTTP ${discordReply.status}: ${errTxt}` }));
+            }
+            const replyData = await discordReply.json();
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: true, messageId: replyData.id, channelId: replyData.channel_id }));
+        } catch (err) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: err.message }));
+        }
+    }
+
     if (requestUrl.pathname === '/api/obfuscate' && request.method === 'POST') {
         const providedSecret = (request.headers['x-obf-secret'] || '').trim();
         if (!providedSecret || providedSecret !== OBF_SECRET) {
