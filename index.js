@@ -311,6 +311,38 @@ const server = http.createServer(async (request, response) => {
         }
     }
 
+    if (requestUrl.pathname === '/api/setup-discord-polish' && request.method === 'POST') {
+        const providedSecret = (request.headers['x-obf-secret'] || '').trim();
+        if (!providedSecret || providedSecret !== OBF_SECRET) {
+            response.writeHead(401, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+        }
+        try {
+            const report = await setupDiscordPolish();
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: true, report }));
+        } catch (err) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: err.message }));
+        }
+    }
+
+    if (requestUrl.pathname === '/api/sync-panels' && request.method === 'POST') {
+        const providedSecret = (request.headers['x-obf-secret'] || '').trim();
+        if (!providedSecret || providedSecret !== OBF_SECRET) {
+            response.writeHead(401, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+        }
+        try {
+            const report = await syncLivePanels();
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: true, report }));
+        } catch (err) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: err.message }));
+        }
+    }
+
     if (requestUrl.pathname === '/api/sync-changelog') {
         const purgeReport = await purgeKeyLogsAnnouncement();
         const postReport = await postChangelogAnnouncement(CHANGELOG_CHANNEL_ID);
@@ -357,9 +389,9 @@ async function updateMemberCounts() {
         lastMemberCount = humans;
 
         const channelUpdates = [
-            [ONLINE_ID, `🔒 Online Members: ${fmt(online)}`],
-            [HUMANS_ID, `🔒 Humans: ${fmt(humans)}`],
-            [BOOSTS_ID, `🔒 Boosts: ${fmt(boosts)}`]
+            [ONLINE_ID, `🟢・Online: ${fmt(online)}`],
+            [HUMANS_ID, `👥・Humans: ${fmt(humans)}`],
+            [BOOSTS_ID, `💎・Boosts: ${fmt(boosts)}`]
         ];
 
         for (const [channelId, channelName] of channelUpdates) {
@@ -689,6 +721,209 @@ function connectGateway() {
     }
 }
 
+// 2.5. Discord Server Polish & Live Status / Get-Scripts Panels
+const WORKER_ORIGIN = "https://baanhub-auth.forgepanel-fast007x2.workers.dev";
+const RULES_CHANNEL_ID = "1544393333974245518";
+
+async function discordApi(method, apiPath, bodyObj = null) {
+    const opts = {
+        method,
+        headers: { Authorization: `Bot ${TOKEN}` }
+    };
+    if (bodyObj !== null) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(bodyObj);
+    }
+    const res = await fetch(`https://discord.com/api/v10${apiPath}`, opts);
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    return { ok: res.ok, status: res.status, data };
+}
+
+async function upsertPinnedPanel(channelId, messagePayload) {
+    const listRes = await discordApi('GET', `/channels/${channelId}/messages?limit=15`);
+    let existingMsg = null;
+    if (listRes.ok && Array.isArray(listRes.data)) {
+        existingMsg = listRes.data.find(m => m.author && (m.author.id === botUserId || m.author.bot));
+    }
+    if (existingMsg) {
+        const editRes = await discordApi('PATCH', `/channels/${channelId}/messages/${existingMsg.id}`, messagePayload);
+        return { action: 'edited', ok: editRes.ok, status: editRes.status, id: existingMsg.id };
+    }
+    const postRes = await discordApi('POST', `/channels/${channelId}/messages`, messagePayload);
+    if (postRes.ok && postRes.data && postRes.data.id) {
+        await discordApi('PUT', `/channels/${channelId}/pins/${postRes.data.id}`);
+        return { action: 'created_and_pinned', ok: true, id: postRes.data.id };
+    }
+    return { action: 'failed', ok: false, status: postRes.status, error: postRes.data };
+}
+
+async function syncLivePanels() {
+    const summary = { statusPanel: null, scriptsPanel: null, serviceCount: 0 };
+    try {
+        const svcRes = await fetch(`${WORKER_ORIGIN}/api/v1/public/services`);
+        if (!svcRes.ok) return { error: `Worker API HTTP ${svcRes.status}` };
+        const svcJson = await svcRes.json();
+        const services = Array.isArray(svcJson.services) ? svcJson.services : [];
+        summary.serviceCount = services.length;
+
+        const chRes = await discordApi('GET', `/guilds/${GUILD_ID}/channels`);
+        if (!chRes.ok || !Array.isArray(chRes.data)) return { error: `Channels fetch HTTP ${chRes.status}` };
+        const channels = chRes.data;
+
+        const statusCh = channels.find(c => c.type === 0 && c.name.includes('script-status'));
+        const scriptsCh = channels.find(c => c.type === 0 && c.name.includes('get-scripts'));
+        const nowUnix = Math.floor(Date.now() / 1000);
+
+        if (statusCh) {
+            const workingCount = services.filter(s => !s.maintenanceMode).length;
+            const statusLines = services.map(s => {
+                const stateBadge = s.maintenanceMode ? '🔴 **Maintenance**' : '🟢 **Working**';
+                const modeBadge = s.keyless ? '`🔓 Keyless`' : '`🔑 Key 24H`';
+                const note = (s.maintenanceMode && s.maintenanceMessage) ? `\n   └ *${s.maintenanceMessage}*` : '';
+                return `${stateBadge} — **${s.name}** ${modeBadge}${note}`;
+            }).join('\n\n');
+
+            const statusEmbed = {
+                title: '🟢 Baan Hub — Live Script Status',
+                description: `ตรวจสอบสถานะสคริปต์ทุกเกมแบบเรียลไทม์ (ซิงค์อัตโนมัติจาก Baan Hub Studio)\n\n${statusLines || 'ยังไม่มีรายการเกม'}\n\n🕒 อัปเดตล่าสุด: <t:${nowUnix}:R> • พร้อมใช้งาน **${workingCount}/${services.length}** เกม`,
+                color: workingCount === services.length ? 0x00e676 : 0xffaa00,
+                thumbnail: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png' },
+                footer: { text: 'Baan Hub Studio • Auto-Synced Live Status' },
+                timestamp: new Date().toISOString()
+            };
+            summary.statusPanel = await upsertPinnedPanel(statusCh.id, { embeds: [statusEmbed] });
+        }
+
+        if (scriptsCh) {
+            const gameListText = services.map((s, idx) => {
+                const icon = s.maintenanceMode ? '🔴' : '🟢';
+                const tag = s.keyless ? 'ฟรี Keyless' : 'ใช้ Key 24H';
+                return `**${idx + 1}. ${s.name}** — ${icon} (${tag})`;
+            }).join('\n');
+
+            const scriptsEmbed = {
+                title: '⚡ Baan Hub — ศูนย์รวมสคริปต์ & คีย์ฟรี',
+                description: `กดปุ่มด้านล่างเพื่อรับ **Loadstring** ของเกมที่ต้องการได้ทันที ไม่ต้องเลื่อนหา!\n\n🎮 **เกมที่รองรับทั้งหมด (${services.length} เกม)**:\n${gameListText}\n\n📋 **วิธีใช้งาน 3 ขั้นตอน**:\n1️⃣ กดปุ่มชื่อเกมด้านล่าง -> เว็บจะคัดลอก Loadstring ให้อัตโนมัติ\n2️⃣ วางใน Executor (Delta, Wave, Fluxus, Codex ฯลฯ) แล้วกด Execute\n3️⃣ หากเกมต้องใช้คีย์ กดปุ่ม **🔑 Get Free Key** เพื่อรับคีย์ฟรี 24 ชม.`,
+                color: 0x00f2fe,
+                image: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-cover.png' },
+                footer: { text: 'Baan Hub • Protected Edge Loader' },
+                timestamp: new Date().toISOString()
+            };
+
+            const buttons = services.slice(0, 20).map(s => ({
+                type: 2,
+                style: 5,
+                label: `⚡ ${s.name.slice(0, 32)}`,
+                url: s.scriptUrl
+            }));
+            buttons.push({
+                type: 2,
+                style: 5,
+                label: '🔑 Get Free Key (Work.ink)',
+                url: 'https://work.ink/2Tq7/baanhub-key'
+            });
+
+            const rows = [];
+            for (let i = 0; i < buttons.length && rows.length < 5; i += 5) {
+                rows.push({ type: 1, components: buttons.slice(i, i + 5) });
+            }
+
+            summary.scriptsPanel = await upsertPinnedPanel(scriptsCh.id, {
+                embeds: [scriptsEmbed],
+                components: rows
+            });
+        }
+    } catch (err) {
+        summary.error = err.message;
+    }
+    return summary;
+}
+
+async function setupDiscordPolish() {
+    const log = [];
+    const chRes = await discordApi('GET', `/guilds/${GUILD_ID}/channels`);
+    if (!chRes.ok || !Array.isArray(chRes.data)) throw new Error(`Failed to list channels: ${chRes.status}`);
+    const channels = chRes.data;
+
+    // 1. Ensure Categories: 📊 SERVER STATS & 🏠 WELCOME
+    let statsCat = channels.find(c => c.type === 4 && c.name.includes('SERVER STATS'));
+    if (!statsCat) {
+        const created = await discordApi('POST', `/guilds/${GUILD_ID}/channels`, { name: '📊 SERVER STATS', type: 4, position: 0 });
+        if (created.ok) { statsCat = created.data; log.push('Created category 📊 SERVER STATS'); }
+    }
+
+    let welcomeCat = channels.find(c => c.type === 4 && c.name.includes('WELCOME'));
+    if (!welcomeCat) {
+        const created = await discordApi('POST', `/guilds/${GUILD_ID}/channels`, { name: '🏠 WELCOME', type: 4, position: 1 });
+        if (created.ok) { welcomeCat = created.data; log.push('Created category 🏠 WELCOME'); }
+    }
+
+    const newGameCh = channels.find(c => c.id === NEW_GAME_CHANNEL_ID);
+    const scriptInfoCatId = (newGameCh && newGameCh.parent_id) ||
+        (channels.find(c => c.type === 4 && c.name.toUpperCase().includes('SCRIPT'))?.id) || null;
+
+    // 2. Rename & Organize existing channels
+    const patchOps = [
+        { id: WELCOME_CHANNEL_ID, body: { name: '👋・welcome', ...(welcomeCat ? { parent_id: welcomeCat.id } : {}) } },
+        { id: RULES_CHANNEL_ID, body: { ...(welcomeCat ? { parent_id: welcomeCat.id } : {}) } },
+        { id: BOOSTER_LOUNGE_ID, body: { ...(welcomeCat ? { parent_id: welcomeCat.id } : {}) } },
+        { id: HONEY_CHANNEL_ID, body: { name: '🍯・do-not-type' } },
+        { id: NEW_GAME_CHANNEL_ID, body: { name: '🏀・new-game' } }
+    ];
+
+    const chatCh = channels.find(c => c.type === 0 && (c.name === 'chat' || c.name === '💬・chat'));
+    if (chatCh && chatCh.name === 'chat') {
+        patchOps.push({ id: chatCh.id, body: { name: '💬・chat' } });
+    }
+
+    if (statsCat) {
+        patchOps.push({ id: ONLINE_ID, body: { parent_id: statsCat.id } });
+        patchOps.push({ id: HUMANS_ID, body: { parent_id: statsCat.id } });
+        patchOps.push({ id: BOOSTS_ID, body: { parent_id: statsCat.id } });
+    }
+
+    for (const op of patchOps) {
+        if (!op.id || Object.keys(op.body).length === 0) continue;
+        const r = await discordApi('PATCH', `/channels/${op.id}`, op.body);
+        log.push(`PATCH ${op.id} (${op.body.name || 'move'}): ${r.status}`);
+        await new Promise(res => setTimeout(res, 600));
+    }
+
+    // 3. Create read-only 🟢・script-status & ⚡・get-scripts under SCRIPT & INFO
+    const readOnlyPerms = [{ id: GUILD_ID, type: 0, deny: '2048' }];
+    if (!channels.find(c => c.type === 0 && c.name.includes('script-status'))) {
+        const r = await discordApi('POST', `/guilds/${GUILD_ID}/channels`, {
+            name: '🟢・script-status',
+            type: 0,
+            parent_id: scriptInfoCatId,
+            topic: 'สถานะสคริปต์ทุกเกมใน Baan Hub อัปเดตอัตโนมัติแบบเรียลไทม์',
+            permission_overwrites: readOnlyPerms
+        });
+        log.push(`Created 🟢・script-status: ${r.status}`);
+    }
+
+    if (!channels.find(c => c.type === 0 && c.name.includes('get-scripts'))) {
+        const r = await discordApi('POST', `/guilds/${GUILD_ID}/channels`, {
+            name: '⚡・get-scripts',
+            type: 0,
+            parent_id: scriptInfoCatId,
+            topic: 'ศูนย์รวมสคริปต์ Loadstring ทุกเกม + ปุ่มรับคีย์ฟรี 24 ชม.',
+            permission_overwrites: readOnlyPerms
+        });
+        log.push(`Created ⚡・get-scripts: ${r.status}`);
+    }
+
+    await updateMemberCounts();
+    const panels = await syncLivePanels();
+    return { actions: log, panels };
+}
+
 connectGateway();
 updateMemberCounts();
-setInterval(updateMemberCounts, 6 * 60 * 1000);
+setTimeout(() => syncLivePanels().catch(e => console.error('[Panels]', e.message)), 8000);
+setInterval(() => {
+    updateMemberCounts();
+    syncLivePanels().catch(e => console.error('[Panels]', e.message));
+}, 6 * 60 * 1000);
