@@ -1,5 +1,72 @@
-// Baan Hub Discord Bot - 24/7 Member Counter, Welcome, Honeypot, Booster System
+// Baan Hub Discord Bot - 24/7 Member Counter, Welcome, Honeypot, Booster System & VM Obfuscator
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFile } = require('child_process');
+const crypto = require('crypto');
+
+const OBF_SECRET = (process.env.OBF_SECRET || "BaanHubAdmin2026!Secure").trim();
+
+function resolveBinary(localRelPath, fallbackCmd) {
+    const full = path.join(__dirname, localRelPath);
+    return fs.existsSync(full) ? full : fallbackCmd;
+}
+
+function runExecFile(bin, args, opts = {}) {
+    return new Promise((resolve, reject) => {
+        execFile(bin, args, { maxBuffer: 50 * 1024 * 1024, timeout: 55000, ...opts }, (err, stdout, stderr) => {
+            if (err) return reject(new Error((stderr || stdout || err.message || "").slice(0, 500)));
+            resolve({ stdout, stderr });
+        });
+    });
+}
+
+async function obfuscateLuauCode(sourceCode) {
+    const startMs = Date.now();
+    const jobId = crypto.randomBytes(6).toString('hex');
+    const tmpDir = os.tmpdir();
+    const rawFile = path.join(tmpDir, `bh_raw_${jobId}.luau`);
+    const strippedFile = path.join(tmpDir, `bh_strip_${jobId}.luau`);
+    const outFile = path.join(tmpDir, `bh_obf_${jobId}.luau`);
+    const obfDir = path.join(__dirname, 'obfuscator');
+    const promDir = path.join(obfDir, 'Prometheus');
+    const darkluaBin = resolveBinary('obfuscator/bin/darklua', 'darklua');
+    const luaBin = resolveBinary('obfuscator/bin/lua5.1', 'lua5.1');
+
+    try {
+        fs.writeFileSync(rawFile, sourceCode, 'utf8');
+        let inputForProm = rawFile;
+        try {
+            await runExecFile(darkluaBin, ['process', '--config', path.join(obfDir, 'darklua.json'), rawFile, strippedFile]);
+            if (fs.existsSync(strippedFile)) inputForProm = strippedFile;
+        } catch (darkluaErr) {
+            console.warn('[Obfuscator] Darklua fallback:', darkluaErr.message);
+        }
+
+        await runExecFile(luaBin, [
+            'cli.lua',
+            '--config', path.join(obfDir, 'baan-vm-config.lua'),
+            '--LuaU',
+            '--nocolors',
+            '--out', outFile,
+            inputForProm
+        ], { cwd: promDir });
+
+        if (!fs.existsSync(outFile)) throw new Error('Prometheus did not produce output file');
+        const obfuscatedCode = fs.readFileSync(outFile, 'utf8');
+        return {
+            success: true,
+            code: obfuscatedCode,
+            elapsedMs: Date.now() - startMs,
+            sizeBytes: Buffer.byteLength(obfuscatedCode, 'utf8')
+        };
+    } finally {
+        for (const f of [rawFile, strippedFile, outFile]) {
+            try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+        }
+    }
+}
 
 let WSClient;
 if (typeof globalThis.WebSocket !== 'undefined') {
@@ -150,6 +217,32 @@ const server = http.createServer(async (request, response) => {
         } catch (fetchError) {
             response.writeHead(500, { 'Content-Type': 'application/json' });
             return response.end(JSON.stringify({ error: fetchError.message }));
+        }
+    }
+
+    if (requestUrl.pathname === '/api/obfuscate' && request.method === 'POST') {
+        const providedSecret = (request.headers['x-obf-secret'] || '').trim();
+        if (!providedSecret || providedSecret !== OBF_SECRET) {
+            response.writeHead(401, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+        }
+        try {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            const parsed = JSON.parse(rawBody || '{}');
+            const sourceCode = String(parsed.code || '');
+            if (!sourceCode.trim()) {
+                response.writeHead(400, { 'Content-Type': 'application/json' });
+                return response.end(JSON.stringify({ success: false, error: 'Empty code' }));
+            }
+            const result = await obfuscateLuauCode(sourceCode);
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify(result));
+        } catch (obfError) {
+            console.error('[Obfuscator] Error:', obfError.message);
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: obfError.message }));
         }
     }
 

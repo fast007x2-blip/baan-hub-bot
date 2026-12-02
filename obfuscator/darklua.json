@@ -1,0 +1,7 @@
+{
+  "rules": [
+    "remove_types",
+    "remove_comments",
+    "remove_interpolated_string"
+  ]
+}
