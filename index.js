@@ -745,7 +745,12 @@ async function upsertPinnedPanel(channelId, messagePayload) {
     const listRes = await discordApi('GET', `/channels/${channelId}/messages?limit=15`);
     let existingMsg = null;
     if (listRes.ok && Array.isArray(listRes.data)) {
-        existingMsg = listRes.data.find(m => m.author && (m.author.id === botUserId || m.author.bot));
+        for (const m of listRes.data) {
+            if (m.type === 6) {
+                await discordApi('DELETE', `/channels/${channelId}/messages/${m.id}`);
+            }
+        }
+        existingMsg = listRes.data.find(m => m.type === 0 && m.author && (m.author.id === botUserId || m.author.bot) && m.embeds && m.embeds.length > 0);
     }
     if (existingMsg) {
         const editRes = await discordApi('PATCH', `/channels/${channelId}/messages/${existingMsg.id}`, messagePayload);
