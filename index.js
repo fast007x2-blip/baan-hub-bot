@@ -54,7 +54,10 @@ async function obfuscateLuauCode(sourceCode) {
             '--nocolors',
             '--out', outFile,
             inputForProm
-        ], { cwd: promDir });
+        ], {
+            cwd: promDir,
+            env: { ...process.env, LUA_PATH: `${promDir}/src/?.lua;${promDir}/?.lua;;` }
+        });
 
         if (!fs.existsSync(outFile)) throw new Error('Prometheus did not produce output file');
         const obfuscatedCode = fs.readFileSync(outFile, 'utf8');
