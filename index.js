@@ -47,9 +47,10 @@ async function obfuscateLuauCode(sourceCode) {
             console.warn('[Obfuscator] Darklua fallback:', darkluaErr.message);
         }
 
+        const configName = sourceCode.length > 20000 ? 'baan-fast-config.lua' : 'baan-vm-config.lua';
         await runExecFile(luaBin, [
             'cli.lua',
-            '--config', path.join(obfDir, 'baan-vm-config.lua'),
+            '--config', path.join(obfDir, configName),
             '--LuaU',
             '--nocolors',
             '--out', outFile,
