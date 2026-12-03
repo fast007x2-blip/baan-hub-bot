@@ -794,7 +794,7 @@ async function syncLivePanels() {
 
             const statusEmbed = {
                 title: '🟢 Baan Hub — Live Script Status',
-                description: `ตรวจสอบสถานะสคริปต์ทุกเกมแบบเรียลไทม์ (ซิงค์อัตโนมัติจาก Baan Hub Studio)\n\n${statusLines || 'ยังไม่มีรายการเกม'}\n\n🕒 อัปเดตล่าสุด: <t:${nowUnix}:R> • พร้อมใช้งาน **${workingCount}/${services.length}** เกม`,
+                description: `Real-time status for all supported games (auto-synced with Baan Hub Studio)\n\n${statusLines || 'No games available yet.'}\n\n🕒 Last updated: <t:${nowUnix}:R> • Online: **${workingCount}/${services.length}** games`,
                 color: workingCount === services.length ? 0x00e676 : 0xffaa00,
                 thumbnail: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png' },
                 footer: { text: 'Baan Hub Studio • Auto-Synced Live Status' },
@@ -806,16 +806,16 @@ async function syncLivePanels() {
         if (scriptsCh) {
             const gameListText = services.map((s, idx) => {
                 const icon = s.maintenanceMode ? '🔴' : '🟢';
-                const tag = s.keyless ? 'ฟรี Keyless' : 'ใช้ Key 24H';
+                const tag = s.keyless ? 'Free Keyless' : '24H Key System';
                 return `**${idx + 1}. ${s.name}** — ${icon} (${tag})`;
             }).join('\n');
 
             const scriptsEmbed = {
-                title: '⚡ Baan Hub — ศูนย์รวมสคริปต์ & คีย์ฟรี',
-                description: `กดปุ่มด้านล่างเพื่อรับ **Loadstring** ของเกมที่ต้องการได้ทันที ไม่ต้องเลื่อนหา!\n\n🎮 **เกมที่รองรับทั้งหมด (${services.length} เกม)**:\n${gameListText}\n\n📋 **วิธีใช้งาน 3 ขั้นตอน**:\n1️⃣ กดปุ่มชื่อเกมด้านล่าง -> เว็บจะคัดลอก Loadstring ให้อัตโนมัติ\n2️⃣ วางใน Executor (Delta, Wave, Fluxus, Codex ฯลฯ) แล้วกด Execute\n3️⃣ หากเกมต้องใช้คีย์ กดปุ่ม **🔑 Get Free Key** เพื่อรับคีย์ฟรี 24 ชม.`,
+                title: '⚡ Baan Hub — Script Hub & Free Keys',
+                description: `Click any game button below to get its **Loadstring** instantly — no scrolling required!\n\n🎮 **Supported Games (${services.length} Games)**:\n${gameListText}\n\n📋 **How to Use (3 Easy Steps)**:\n1️⃣ Click a game button below -> the Loadstring is automatically copied to your clipboard\n2️⃣ Paste it into your Executor (Delta, Wave, Fluxus, Codex, etc.) and press Execute\n3️⃣ If a game requires a key, click **🔑 Get Free Key (Work.ink)** for a free 24H license`,
                 color: 0x00f2fe,
                 image: { url: STUDIO_BANNER_URL },
-                footer: { text: 'Baan Hub • Protected Edge Loader' },
+                footer: { text: 'Baan Hub Studio • Protected Edge Loader' },
                 timestamp: new Date().toISOString()
             };
 
