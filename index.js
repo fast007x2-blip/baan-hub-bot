@@ -419,6 +419,8 @@ async function updateMemberCounts() {
 // 3. Welcome Message System
 const welcomedUsers = new Set();
 
+const STUDIO_BANNER_URL = 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub-bot/main/assets/baan-hub-studio-banner.jpg';
+
 async function sendWelcomeMessage(user) {
     if (!user || user.bot) return;
     if (welcomedUsers.has(user.id)) return;
@@ -432,20 +434,20 @@ async function sendWelcomeMessage(user) {
         : 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png';
 
     const embed = {
-        title: '🎉 Welcome to Baan Hub! ยินดีต้อนรับสู่ Baan Hub',
-        description: `สวัสดี <@${user.id}> ยินดีต้อนรับสู่ครอบครัว **Baan Hub** 🏠✨\n\n⚡ **เริ่มต้นใช้งานง่ายๆ**:\n• รับสคริปต์ฟรี Keyless ทุกเกมได้ที่ห้อง <#${NEW_GAME_CHANNEL_ID}>\n• อ่านกฎและข้อปฏิบัติที่ห้อง <#1544393333974245518>\n• ดูข่าวสารและการอัปเดตใหม่ๆ ที่ห้อง <#1544393338122141746>\n• แลกเปลี่ยนและพูดคุยได้ที่ห้อง <#1546462933603590184>\n\nขอให้สนุกกับการเล่นเกมและฟาร์มอย่างปลอดภัยครับ! 🚀`,
-        color: 5268720,
+        title: '🎉 Welcome to Baan Hub Studio!',
+        description: `Hey <@${user.id}>, welcome to the **Baan Hub** community! 🏠✨\n\n⚡ **Quick Start**:\n• Grab free scripts for all supported games in <#${NEW_GAME_CHANNEL_ID}>\n• Read the server rules in <#1544393333974245518>\n• Check the latest updates & news in <#1544393338122141746>\n• Hang out and chat with everyone in <#1546462933603590184>\n\nEnjoy smooth, safe farming and have fun! 🚀`,
+        color: 0x00f2fe,
         thumbnail: { url: avatarUrl },
-        image: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-cover.png' },
-        footer: { text: `Baan Hub • Official Community${lastMemberCount ? ' • Member #' + lastMemberCount : ''}` },
+        image: { url: STUDIO_BANNER_URL },
+        footer: { text: `Baan Hub Studio • Official Community${lastMemberCount ? ' • Member #' + lastMemberCount : ''}` },
         timestamp: new Date().toISOString()
     };
 
     const components = [{
         type: 1,
         components: [
-            { type: 2, style: 5, label: '🏀 รับสคริปต์ฟรี (Get Scripts)', url: `https://discord.com/channels/${GUILD_ID}/${NEW_GAME_CHANNEL_ID}` },
-            { type: 2, style: 5, label: '⭐ GitHub Repository', url: 'https://github.com/fast007x2-blip/baan-hub' }
+            { type: 2, style: 5, label: '⚡ Get Scripts', url: `https://discord.com/channels/${GUILD_ID}/${NEW_GAME_CHANNEL_ID}` },
+            { type: 2, style: 5, label: '🔑 Get Free Key', url: 'https://work.ink/2Tq7/baanhub-key' }
         ]
     }];
 
@@ -454,7 +456,7 @@ async function sendWelcomeMessage(user) {
             method: 'POST',
             headers: { Authorization: `Bot ${TOKEN}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                content: `👋 ยินดีต้อนรับ <@${user.id}> เข้าสู่ **Baan Hub**!`,
+                content: `👋 Welcome <@${user.id}> to **Baan Hub Studio**!`,
                 embeds: [embed],
                 components
             })
@@ -484,7 +486,7 @@ async function sendBoostAnnouncement(user) {
         description: `ขอขอบคุณ <@${user.id}> ที่ช่วย Boost ให้กับ **Baan Hub** 🏠✨\n\n⭐ **สิทธิพิเศษสำหรับ Booster**:\n• รับสิทธิ์เข้าถึงสคริปต์ VIP พิเศษเฉพาะผู้บูสต์\n• รับยศ Server Booster สีนีออนสุดเท่\n• ส่งลิงก์สคริปต์ลับสำหรับ Booster ให้ทันที!`,
         color: 16007918,
         thumbnail: { url: avatarUrl },
-        image: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-cover.png' },
+        image: { url: STUDIO_BANNER_URL },
         footer: { text: 'Baan Hub • Exclusive Booster Club' },
         timestamp: new Date().toISOString()
     };
@@ -812,7 +814,7 @@ async function syncLivePanels() {
                 title: '⚡ Baan Hub — ศูนย์รวมสคริปต์ & คีย์ฟรี',
                 description: `กดปุ่มด้านล่างเพื่อรับ **Loadstring** ของเกมที่ต้องการได้ทันที ไม่ต้องเลื่อนหา!\n\n🎮 **เกมที่รองรับทั้งหมด (${services.length} เกม)**:\n${gameListText}\n\n📋 **วิธีใช้งาน 3 ขั้นตอน**:\n1️⃣ กดปุ่มชื่อเกมด้านล่าง -> เว็บจะคัดลอก Loadstring ให้อัตโนมัติ\n2️⃣ วางใน Executor (Delta, Wave, Fluxus, Codex ฯลฯ) แล้วกด Execute\n3️⃣ หากเกมต้องใช้คีย์ กดปุ่ม **🔑 Get Free Key** เพื่อรับคีย์ฟรี 24 ชม.`,
                 color: 0x00f2fe,
-                image: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-cover.png' },
+                image: { url: STUDIO_BANNER_URL },
                 footer: { text: 'Baan Hub • Protected Edge Loader' },
                 timestamp: new Date().toISOString()
             };
