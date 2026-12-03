@@ -813,47 +813,34 @@ async function syncLivePanels() {
 
         if (statusCh) {
             const workingCount = services.filter(s => !s.maintenanceMode).length;
-            const statusFields = services.map(s => {
-                const stateText = s.maintenanceMode ? '🔴 `Maintenance`' : '🟢 `Working`';
-                const modeText = s.keyless ? '🔓 `Keyless`' : '🔑 `Key 24H`';
-                const note = (s.maintenanceMode && s.maintenanceMessage) ? `\n*${s.maintenanceMessage}*` : '';
-                return {
-                    name: `🎮 ${s.name}`,
-                    value: `${stateText} • ${modeText}${note}`,
-                    inline: true
-                };
-            });
+            const statusLines = services.map(s => {
+                const dot = s.maintenanceMode ? '🔴' : '🟢';
+                const cleanName = s.name.replace(/\s*\(Baan Hub Native Edition\)/gi, '').trim();
+                const tag = s.maintenanceMode
+                    ? '`Maintenance`'
+                    : (s.keyless ? '`Keyless`' : '`Key 24H`');
+                const note = (s.maintenanceMode && s.maintenanceMessage) ? ` — *${s.maintenanceMessage}*` : '';
+                return `${dot} **${cleanName}**  ${tag}${note}`;
+            }).join('\n');
 
             const statusEmbed = {
-                title: '🟢 Baan Hub — Live Script Status',
-                description: `Real-time status for all supported games (auto-synced with Baan Hub Studio)\n\n📊 **Online:** \`${workingCount}/${services.length} Games\` • 🕒 **Updated:** <t:${nowUnix}:R>`,
+                title: 'Baan Hub — Script Status',
+                description: `${statusLines || 'No games available.'}\n\n🟢 **${workingCount}/${services.length} Online** • Updated <t:${nowUnix}:R>`,
                 color: workingCount === services.length ? 0x00e676 : 0xffaa00,
                 thumbnail: { url: STUDIO_AVATAR_URL },
-                fields: statusFields,
-                footer: { text: 'Baan Hub Studio • Auto-Synced Live Status' },
+                footer: { text: 'Baan Hub Studio • Live Status' },
                 timestamp: new Date().toISOString()
             };
             summary.statusPanel = await upsertPinnedPanel(statusCh.id, { embeds: [statusEmbed] });
         }
 
         if (scriptsCh) {
-            const gameFields = services.map((s, idx) => {
-                const stateIcon = s.maintenanceMode ? '🔴 Maintenance' : '🟢 Working';
-                const accessTag = s.keyless ? '🔓 Keyless' : '🔑 24H Key';
-                return {
-                    name: `${idx + 1}. ${s.name}`,
-                    value: `\`${stateIcon}\` • \`${accessTag}\``,
-                    inline: true
-                };
-            });
-
             const scriptsEmbed = {
-                title: '⚡ Baan Hub — Script Hub & Free Keys',
-                description: `Click any game button below to copy its **Loadstring** instantly.\n\n📋 **How to Use (3 Easy Steps)**\n> 1️⃣ Click a game button below -> Loadstring auto-copies to clipboard\n> 2️⃣ Paste into your Executor (Delta, Wave, Fluxus, Codex, etc.) & Execute\n> 3️⃣ Need a key? Click **🔑 Get Free Key (Work.ink)** for a free 24H license`,
+                title: '⚡ Baan Hub — Script Hub',
+                description: `Select a game below to auto-copy its **Loadstring**.\n\n**1.** Click a game button below to copy the script\n**2.** Paste into your Executor and press **Execute**\n**3.** Need a key? Click **🔑 Get Free Key** (free 24H)`,
                 color: 0x00f2fe,
-                fields: gameFields,
                 image: { url: STUDIO_BANNER_URL },
-                footer: { text: 'Baan Hub Studio • Protected Edge Loader' },
+                footer: { text: `Baan Hub Studio • ${services.length} Games Available` },
                 timestamp: new Date().toISOString()
             };
 
