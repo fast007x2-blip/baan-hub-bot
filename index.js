@@ -327,6 +327,33 @@ const server = http.createServer(async (request, response) => {
         }
     }
 
+    if (requestUrl.pathname === '/api/update-bot-profile' && request.method === 'POST') {
+        const providedSecret = (request.headers['x-obf-secret'] || '').trim();
+        if (!providedSecret || providedSecret !== OBF_SECRET) {
+            response.writeHead(401, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+        }
+        try {
+            const avatarBuf = fs.readFileSync(path.join(__dirname, 'assets', 'baan-hub-studio-avatar.jpg'));
+            const bannerBuf = fs.readFileSync(path.join(__dirname, 'assets', 'baan-hub-studio-banner.jpg'));
+            const patchRes = await discordApi('PATCH', '/users/@me', {
+                avatar: `data:image/jpeg;base64,${avatarBuf.toString('base64')}`,
+                banner: `data:image/jpeg;base64,${bannerBuf.toString('base64')}`
+            });
+            response.writeHead(patchRes.ok ? 200 : 502, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({
+                success: patchRes.ok,
+                status: patchRes.status,
+                avatar: patchRes.data?.avatar,
+                banner: patchRes.data?.banner,
+                error: patchRes.ok ? undefined : patchRes.data
+            }));
+        } catch (err) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: err.message }));
+        }
+    }
+
     if (requestUrl.pathname === '/api/sync-panels' && request.method === 'POST') {
         const providedSecret = (request.headers['x-obf-secret'] || '').trim();
         if (!providedSecret || providedSecret !== OBF_SECRET) {
@@ -420,6 +447,7 @@ async function updateMemberCounts() {
 const welcomedUsers = new Set();
 
 const STUDIO_BANNER_URL = 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub-bot/main/assets/baan-hub-studio-banner.jpg';
+const STUDIO_AVATAR_URL = 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub-bot/main/assets/baan-hub-studio-avatar.jpg';
 
 async function sendWelcomeMessage(user) {
     if (!user || user.bot) return;
@@ -796,7 +824,7 @@ async function syncLivePanels() {
                 title: '🟢 Baan Hub — Live Script Status',
                 description: `Real-time status for all supported games (auto-synced with Baan Hub Studio)\n\n${statusLines || 'No games available yet.'}\n\n🕒 Last updated: <t:${nowUnix}:R> • Online: **${workingCount}/${services.length}** games`,
                 color: workingCount === services.length ? 0x00e676 : 0xffaa00,
-                thumbnail: { url: 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png' },
+                thumbnail: { url: STUDIO_AVATAR_URL },
                 footer: { text: 'Baan Hub Studio • Auto-Synced Live Status' },
                 timestamp: new Date().toISOString()
             };
