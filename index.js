@@ -448,6 +448,7 @@ const welcomedUsers = new Set();
 
 const STUDIO_BANNER_URL = 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub-bot/main/assets/baan-hub-studio-banner.jpg';
 const STUDIO_AVATAR_URL = 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub-bot/main/assets/baan-hub-studio-avatar.jpg';
+let getScriptsChannelId = process.env.GET_SCRIPTS_CHANNEL_ID || null;
 
 async function sendWelcomeMessage(user) {
     if (!user || user.bot) return;
@@ -457,13 +458,14 @@ async function sendWelcomeMessage(user) {
 
     console.log(`[Welcome] Sending welcome card for: ${user.username} (${user.id})`);
 
+    const targetScriptsId = getScriptsChannelId || NEW_GAME_CHANNEL_ID;
     const avatarUrl = user.avatar
         ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=256`
-        : 'https://raw.githubusercontent.com/fast007x2-blip/baan-hub/main/baan-hub-logo.png';
+        : STUDIO_AVATAR_URL;
 
     const embed = {
         title: '🎉 Welcome to Baan Hub Studio!',
-        description: `Hey <@${user.id}>, welcome to the **Baan Hub** community! 🏠✨\n\n⚡ **Quick Start**:\n• Grab free scripts for all supported games in <#${NEW_GAME_CHANNEL_ID}>\n• Read the server rules in <#1544393333974245518>\n• Check the latest updates & news in <#1544393338122141746>\n• Hang out and chat with everyone in <#1546462933603590184>\n\nEnjoy smooth, safe farming and have fun! 🚀`,
+        description: `Hey <@${user.id}>, welcome to the **Baan Hub** community! 🏠✨\n\n⚡ **Quick Start**:\n• Grab free scripts for all supported games in <#${targetScriptsId}>\n• Read the server rules in <#1544393333974245518>\n• Check the latest updates & news in <#1544393338122141746>\n• Hang out and chat with everyone in <#1546462933603590184>\n\nEnjoy smooth, safe farming and have fun! 🚀`,
         color: 0x00f2fe,
         thumbnail: { url: avatarUrl },
         image: { url: STUDIO_BANNER_URL },
@@ -474,7 +476,7 @@ async function sendWelcomeMessage(user) {
     const components = [{
         type: 1,
         components: [
-            { type: 2, style: 5, label: '⚡ Get Scripts', url: `https://discord.com/channels/${GUILD_ID}/${NEW_GAME_CHANNEL_ID}` },
+            { type: 2, style: 5, label: '⚡ Get Scripts', url: `https://discord.com/channels/${GUILD_ID}/${targetScriptsId}` },
             { type: 2, style: 5, label: '🔑 Get Free Key', url: 'https://work.ink/2Tq7/baanhub-key' }
         ]
     }];
@@ -809,6 +811,7 @@ async function syncLivePanels() {
 
         const statusCh = channels.find(c => c.type === 0 && c.name.includes('script-status'));
         const scriptsCh = channels.find(c => c.type === 0 && c.name.includes('get-scripts'));
+        if (scriptsCh) getScriptsChannelId = scriptsCh.id;
         const nowUnix = Math.floor(Date.now() / 1000);
 
         if (statusCh) {
