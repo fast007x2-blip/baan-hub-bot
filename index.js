@@ -354,6 +354,29 @@ const server = http.createServer(async (request, response) => {
         }
     }
 
+    if (requestUrl.pathname === '/api/invite') {
+        try {
+            const listRes = await discordApi('GET', `/channels/${WELCOME_CHANNEL_ID}/invites`);
+            if (listRes.ok && Array.isArray(listRes.data)) {
+                const perm = listRes.data.find(inv => inv.max_age === 0 && inv.max_uses === 0);
+                if (perm && perm.code) {
+                    response.writeHead(200, { 'Content-Type': 'application/json' });
+                    return response.end(JSON.stringify({ success: true, url: `https://discord.gg/${perm.code}` }));
+                }
+            }
+            const createRes = await discordApi('POST', `/channels/${WELCOME_CHANNEL_ID}/invites`, { max_age: 0, max_uses: 0, unique: false });
+            if (createRes.ok && createRes.data && createRes.data.code) {
+                response.writeHead(200, { 'Content-Type': 'application/json' });
+                return response.end(JSON.stringify({ success: true, url: `https://discord.gg/${createRes.data.code}` }));
+            }
+            response.writeHead(502, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: createRes.data }));
+        } catch (err) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: err.message }));
+        }
+    }
+
     if (requestUrl.pathname === '/api/sync-panels' && request.method === 'POST') {
         const providedSecret = (request.headers['x-obf-secret'] || '').trim();
         if (!providedSecret || providedSecret !== OBF_SECRET) {
