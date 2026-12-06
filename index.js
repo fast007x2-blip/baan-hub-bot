@@ -24,6 +24,31 @@ function runExecFile(bin, args, opts = {}) {
     });
 }
 
+function wrapLargeLuauWithRC4(cleanCode) {
+    const keyBytes = crypto.randomBytes(32);
+    const dataBytes = Buffer.from(cleanCode, 'utf8');
+    const S = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) S[i] = i;
+    let j = 0;
+    for (let i = 0; i < 256; i++) {
+        j = (j + S[i] + keyBytes[i % keyBytes.length]) & 255;
+        const t = S[i]; S[i] = S[j]; S[j] = t;
+    }
+    let i = 0; j = 0;
+    const enc = Buffer.alloc(dataBytes.length);
+    for (let p = 0; p < dataBytes.length; p++) {
+        i = (i + 1) & 255;
+        j = (j + S[i]) & 255;
+        const t = S[i]; S[i] = S[j]; S[j] = t;
+        enc[p] = dataBytes[p] ^ S[(S[i] + S[j]) & 255];
+    }
+    const b64Payload = enc.toString('base64');
+    const keyNums = Array.from(keyBytes).join(',');
+    const v = () => '_' + crypto.randomBytes(3).toString('hex');
+    const vS = v(), vK = v(), vD = v(), vB = v(), vR = v(), vF = v(), vC = v();
+    return `return(function(...)local ${vC}=true;pcall(function()if isfunctionhooked and isfunctionhooked(loadstring)then ${vC}=false end end);if not ${vC} then return end;local ${vK}={${keyNums}};local ${vB}="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";local function ${vD}(s)local t={};for n=1,64 do t[string.byte(${vB},n)]=n-1 end;local o,idx={},1;local len=#s;for p=1,len,4 do local a,b,c,d=t[string.byte(s,p)]or 0,t[string.byte(s,p+1)]or 0,t[string.byte(s,p+2)],t[string.byte(s,p+3)];local n=a*262144+b*4096+(c or 0)*64+(d or 0);o[idx]=bit32.rshift(n,16)%256;idx=idx+1;if c then o[idx]=bit32.rshift(n,8)%256;idx=idx+1 end;if d then o[idx]=n%256;idx=idx+1 end end;return o end;local ${vS}={};for x=0,255 do ${vS}[x]=x end;local y=0;local kl=#${vK};for x=0,255 do y=(y+${vS}[x]+${vK}[(x%kl)+1])%256;${vS}[x],${vS}[y]=${vS}[y],${vS}[x]end;local raw=${vD}("${b64Payload}");local x,out=0,{};y=0;for p=1,#raw do x=(x+1)%256;y=(y+${vS}[x])%256;${vS}[x],${vS}[y]=${vS}[y],${vS}[x];out[p]=string.char(bit32.bxor(raw[p],${vS}[(${vS}[x]+${vS}[y])%256]))end;local ${vR}=table.concat(out);raw=nil;out=nil;local ${vF}=loadstring(${vR});${vR}=nil;if ${vF} then return ${vF}(...)end end)(...)`;
+}
+
 async function obfuscateLuauCode(sourceCode) {
     await ensureObfuscatorReady();
     const startMs = Date.now();
@@ -47,6 +72,19 @@ async function obfuscateLuauCode(sourceCode) {
             console.warn('[Obfuscator] Darklua fallback:', darkluaErr.message);
         }
 
+        // Large files (>200KB, e.g. 1MB+ standalone bundles): use Darklua strip + Self-Decrypting RC4 Base64 Wrapper (<1s, zero OOM on Render 512MB)
+        if (sourceCode.length > 200000) {
+            const strippedCode = fs.readFileSync(inputForProm, 'utf8');
+            const wrappedCode = wrapLargeLuauWithRC4(strippedCode);
+            return {
+                success: true,
+                code: wrappedCode,
+                mode: 'darklua-rc4-large',
+                elapsedMs: Date.now() - startMs,
+                sizeBytes: Buffer.byteLength(wrappedCode, 'utf8')
+            };
+        }
+
         const configName = sourceCode.length > 20000 ? 'baan-fast-config.lua' : 'baan-vm-config.lua';
         await runExecFile(luaBin, [
             'cli.lua',
@@ -65,6 +103,7 @@ async function obfuscateLuauCode(sourceCode) {
         return {
             success: true,
             code: obfuscatedCode,
+            mode: configName,
             elapsedMs: Date.now() - startMs,
             sizeBytes: Buffer.byteLength(obfuscatedCode, 'utf8')
         };
