@@ -366,6 +366,22 @@ const server = http.createServer(async (request, response) => {
         }
     }
 
+    if (requestUrl.pathname === '/api/setup-promo-channel' && request.method === 'POST') {
+        const providedSecret = (request.headers['x-obf-secret'] || '').trim();
+        if (!providedSecret || providedSecret !== OBF_SECRET) {
+            response.writeHead(401, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: 'Unauthorized' }));
+        }
+        try {
+            const report = await setupPromoChannel();
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: true, report }));
+        } catch (err) {
+            response.writeHead(500, { 'Content-Type': 'application/json' });
+            return response.end(JSON.stringify({ success: false, error: err.message }));
+        }
+    }
+
     if (requestUrl.pathname === '/api/update-bot-profile' && request.method === 'POST') {
         const providedSecret = (request.headers['x-obf-secret'] || '').trim();
         if (!providedSecret || providedSecret !== OBF_SECRET) {
@@ -1015,6 +1031,43 @@ async function setupDiscordPolish() {
     await updateMemberCounts();
     const panels = await syncLivePanels();
     return { actions: log, panels };
+}
+
+async function setupPromoChannel() {
+    const chRes = await discordApi('GET', `/guilds/${GUILD_ID}/channels`);
+    if (!chRes.ok || !Array.isArray(chRes.data)) throw new Error(`Failed to list channels: ${chRes.status}`);
+    const channels = chRes.data;
+
+    const feedbackCat = channels.find(c => c.type === 4 && c.name.toUpperCase().includes('FEEDBACK'));
+    const scriptInfoCat = channels.find(c => c.type === 4 && c.name.toUpperCase().includes('SCRIPT'));
+    const parentId = (feedbackCat && feedbackCat.id) || (scriptInfoCat && scriptInfoCat.id) || null;
+
+    let promoCh = channels.find(c => c.type === 0 && (c.name.includes('youtube-promo') || c.name.includes('promo-videos')));
+    let created = false;
+    if (!promoCh) {
+        const createRes = await discordApi('POST', `/guilds/${GUILD_ID}/channels`, {
+            name: '🎥・youtube-promo',
+            type: 0,
+            parent_id: parentId,
+            topic: 'Submit your YouTube promo/showcase video for Practical Basketball to receive +7 Days FREE key!'
+        });
+        if (!createRes.ok) throw new Error(`Create channel failed: ${createRes.status}`);
+        promoCh = createRes.data;
+        created = true;
+    }
+
+    const promoEmbed = {
+        title: '🎥 YouTube Promo Event — Get +7 Days FREE!',
+        description: `Create a **YouTube promo / showcase video** for **Baan Hub — Practical Basketball** (with **Auto Farm Rec** unlocked) and get **+7 Days FREE** added to your key!\n\n📋 **How to Submit**\n**1.** Record a showcase/review video using the free script\n**2.** Upload it to **YouTube** (include \`Baan Hub\` & our Discord link in the description)\n**3.** Drop your **YouTube video link** in this channel\n\n🎁 **Reward:** **+7 Days FREE** key extension once verified by Staff!`,
+        color: 0xff0050,
+        thumbnail: { url: STUDIO_AVATAR_URL },
+        image: { url: STUDIO_BANNER_URL },
+        footer: { text: 'Baan Hub Studio • YouTube Creator Rewards' },
+        timestamp: new Date().toISOString()
+    };
+
+    const panelResult = await upsertPinnedPanel(promoCh.id, { embeds: [promoEmbed] });
+    return { channelId: promoCh.id, channelName: promoCh.name, created, panelResult };
 }
 
 connectGateway();
